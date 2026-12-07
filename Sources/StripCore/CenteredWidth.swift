@@ -23,6 +23,15 @@ public enum CenteredWidth: String, CaseIterable, Sendable {
         }
     }
 
+    /// 同一档在双窗里占可用屏宽的比例：窄 1/3、中 1/2、宽 2/3。
+    public var pairRatio: Double {
+        switch self {
+        case .narrow: return StripConfig.pairWidthRatioNarrow
+        case .medium: return StripConfig.pairWidthRatioMedium
+        case .wide: return StripConfig.pairWidthRatioWide
+        }
+    }
+
     /// 菜单里显示的名字。
     public var displayName: String {
         switch self {

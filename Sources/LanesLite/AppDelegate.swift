@@ -5,11 +5,15 @@ import StripCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBar: MenuBarController!
     private var controller: StripController?
+    private var tooltipReclaimer: TooltipReclaimer?
     private let permission = AccessibilityPermission()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menuBar = MenuBarController()
         menuBar.onQuit = { NSApp.terminate(nil) }
+        // 菜单栏图标的 tooltip 偶尔会变成孤儿浮窗卡在屏幕中间，跟着这个守卫收掉。
+        tooltipReclaimer = TooltipReclaimer(statusItem: menuBar.statusItem)
+        tooltipReclaimer?.start()
         suppressOwnWindows()
         // 自己的窗若稍后才出现，会变成 Key/Main，这里再拦一次。
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification] {
@@ -41,7 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBar.onTogglePause = { [weak c] in c?.togglePause() }
         menuBar.onSetMode = { [weak c] mode in c?.setMode(mode) }
         menuBar.onSetCenteredWidth = { [weak c] width in c?.setCenteredWidth(width) }
-        menuBar.onRemoveAlwaysCenteredApp = { [weak c] bundleID in c?.removeCenteredApp(bundleID) }
+        menuBar.onSetRule = { [weak c] bundleID, rule in c?.setRule(rule, for: bundleID) }
+        menuBar.onSetPairWidth = { [weak c] side, width in c?.setPairWidth(width, for: side) }
         menuBar.onRetile = { [weak c] in c?.retileAll() }
         c.onModesChange = { [weak self] modes in
             self?.menuBar.updateModes(modes, nameFor: { [weak c] bundleID in

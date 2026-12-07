@@ -62,7 +62,7 @@ struct SingleWindowLayoutTests {
         let a = Display(id: "a", frame: viewport)
         let b = Display(id: "b", frame: Rect(x: 0, y: 0, width: 1000, height: 700))
         var d = DisplayStrips(displays: [a, b])
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "a", width: .fixed(400))
         d.insert(WindowID(2), on: "b", width: .fixed(400))
         // 平铺模式：每屏只有一个窗口 → 居中。
@@ -71,7 +71,7 @@ struct SingleWindowLayoutTests {
             #expect(p.frame.midX == display.viewport.midX)
         }
         // 切到居中模式：仍然居中，但不再占用条带。
-        d.setPolicy(mode: .centered, apps: [], bundles: [:])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:])
         #expect(d.strips["a"]?.isEmpty == true)
         #expect(d.strips["b"]?.isEmpty == true)
         // 后面接入的屏沿用当前模式。

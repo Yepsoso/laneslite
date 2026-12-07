@@ -38,7 +38,7 @@ struct WindowActivityTests {
 
     @Test func suspendedWindowLeavesTheLayout() {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
 
@@ -51,7 +51,7 @@ struct WindowActivityTests {
 
     @Test func centeredOverlayIsSuspendedToo() {
         var d = DisplayStrips(displays: [main], mode: .centered)
-        d.setPolicy(mode: .centered, apps: [], bundles: [:])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
 
@@ -62,7 +62,7 @@ struct WindowActivityTests {
 
     @Test func resumePutsTheWindowBackWithItsWidth() {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", width: .fixed(400), focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
 
@@ -77,7 +77,7 @@ struct WindowActivityTests {
 
     @Test func resumeAfterTheScreenIsGoneLandsOnAnActiveScreen() {
         var d = DisplayStrips(displays: [main, side], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "side", focus: true)
         d.suspend(WindowID(1), reason: .hidden)
 
@@ -89,7 +89,7 @@ struct WindowActivityTests {
 
     @Test func suspendIsIdempotent() {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", width: .fixed(400), focus: true)
 
         d.suspend(WindowID(1), reason: .minimized)
@@ -102,7 +102,7 @@ struct WindowActivityTests {
 
     @Test func forgetClearsTheSuspensionRecord() {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.suspend(WindowID(1), reason: .minimized)
 
@@ -115,7 +115,7 @@ struct WindowActivityTests {
     /// 放不回去的窗口不能把停用记录一起弄丢：丢了就永远回不到条带里。
     @Test func resumeKeepsTheRecordWhenTheWindowCannotBePlaced() {
         var d = DisplayStrips(displays: [], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.suspend(WindowID(1), reason: .minimized)
 
         let ok = d.resume(WindowID(1))
@@ -125,7 +125,7 @@ struct WindowActivityTests {
 
     @Test func sessionSkipsSuspendedWindows() {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         let identities = [WindowID(1): WindowIdentity(bundleID: "app.a", title: "A"),
@@ -140,7 +140,7 @@ struct WindowActivityTests {
 
     @Test func centeredLayoutUsesSystemFocusInsteadOfRememberedFocus() {
         var d = DisplayStrips(displays: [main], mode: .centered)
-        d.setPolicy(mode: .centered, apps: [], bundles: [:])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.focus(WindowID(2))
@@ -156,7 +156,7 @@ struct WindowActivityTests {
 
     @Test func suspendedWindowIsNeverWrittenEvenIfFocusIsStale() {
         var d = DisplayStrips(displays: [main], mode: .centered)
-        d.setPolicy(mode: .centered, apps: [], bundles: [:])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.focus(WindowID(2))
@@ -169,7 +169,7 @@ struct WindowActivityTests {
     @Test func tilingStillMovesStripWindowsButLeavesBackgroundOverlaysAlone() {
         let bundles = [WindowID(1): "app.safari", WindowID(2): "app.notes"]
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: ["app.safari"], bundles: bundles)
+        d.setPolicy(mode: .tiling, rules: ["app.safari": .centered], bundles: bundles)
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.focus(WindowID(1))

@@ -121,6 +121,8 @@ struct AXWindow {
 
     /// 让该窗口成为键盘焦点：raise + main，再激活所属 App。
     func focus() {
+        // 抢前台会打断菜单栏 tooltip 的跟踪循环，让它变成留在屏幕上的孤儿浮窗。
+        TooltipReclaimer.hideVisibleTooltips()
         // macOS 14 起 NSRunningApplication.activate 变成“协作式”，不一定能抢到前台；
         // 所以同时用 AX 把 App 设为 frontmost（同样是公开 API）。
         let app = AXUIElementCreateApplication(pid)

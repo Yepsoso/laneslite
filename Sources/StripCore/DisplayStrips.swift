@@ -10,11 +10,13 @@ public struct Display: Equatable, Sendable {
 
 /// 每屏一条条带 + 每屏一层「居中浮层」。
 ///
-/// 两种摆放模式：
+/// 三种摆放模式：
 /// - `.tiling`：窗口进条带，横向滚动；某屏只剩一个窗口时该窗口居中。
 /// - `.centered`：所有窗口都进居中浮层，叠在屏幕正中，不占条带。
+/// - `.mixed`：双窗层 + 居中层并存，双窗层的窗口由 `TilePair` 摆放，
+///   其余窗口全部进居中浮层，浮在双窗上面。
 ///
-/// 另外被标记「总是居中」的 App（按 bundleID）在平铺模式下也进浮层。
+/// 被标记「总是居中」的 App（按 bundleID）在平铺模式下也进浮层。
 /// `DisplayStrips` 本身是布局引擎，默认按平铺建模；App 启动时用 `setPolicy`
 /// 套上用户的模式（缺省居中）。
 public struct DisplayStrips: Sendable {
@@ -41,10 +43,13 @@ public struct DisplayStrips: Sendable {
     private var suspendedSlots: [WindowID: SuspendedSlot] = [:]
 
     private var mode: LayoutMode
-    private var alwaysCentered: Set<String> = []
+    /// bundleID → 摆放规则（居中 / 双窗左 / 双窗右）。
+    private var rules: [String: WindowRule] = [:]
     private var bundles: [WindowID: String] = [:]
     /// 每个 App（bundleID）用哪一档居中宽度；没记过的用默认档（中）。
     private var centeredWidths: [String: CenteredWidth] = [:]
+    /// 双窗层占用的窗口：它们由双窗层自己摆放，既不进条带也不进居中浮层。
+    private var pairWindows: Set<WindowID> = []
     private var sequence = 0
 
     /// 停用前的落脚点。
@@ -54,7 +59,10 @@ public struct DisplayStrips: Sendable {
     }
 
     public var layoutMode: LayoutMode { mode }
-    public var alwaysCenteredApps: Set<String> { alwaysCentered }
+    /// 被标成「总是居中」的 App。
+    public var alwaysCenteredApps: Set<String> {
+        Set(rules.filter { $0.value == .centered }.keys)
+    }
 
     public init(displays: [Display], config base: StripConfig = StripConfig(), mode: LayoutMode = .tiling) {
         var config = base
@@ -68,6 +76,9 @@ public struct DisplayStrips: Sendable {
         centered.contains { $0.column.window == window }
     }
 
+    /// 这个窗口是不是双窗层的窗口（由双窗层摆放，不参与条带和居中浮层）。
+    public func isPairWindow(_ window: WindowID) -> Bool { pairWindows.contains(window) }
+
     public func columns(on displayID: String) -> [Column] {
         let all = (strips[displayID]?.columns ?? []) + centered.filter { $0.displayID == displayID }.map(\.column)
         return all.filter { suspended[$0.window] == nil }
@@ -75,12 +86,12 @@ public struct DisplayStrips: Sendable {
 
     // MARK: - 策略
 
-    /// 套上新的摆放策略：全局模式 + 「总是居中」的名单 + 窗口和 App 的对应关系
+    /// 套上新的摆放策略：全局模式 + 每个 App 的规则 + 窗口和 App 的对应关系
     /// + 每个 App 的居中宽度档位。已有窗口会按新策略在条带与浮层之间搬家。
-    public mutating func setPolicy(mode: LayoutMode, apps: Set<String>, bundles: [WindowID: String],
+    public mutating func setPolicy(mode: LayoutMode, rules: [String: WindowRule], bundles: [WindowID: String],
                                    widths: [String: CenteredWidth] = [:]) {
         self.mode = mode
-        self.alwaysCentered = apps
+        self.rules = rules
         self.bundles = bundles
         self.centeredWidths = widths
         config.centerSingleWindow = (mode == .tiling)
@@ -88,10 +99,19 @@ public struct DisplayStrips: Sendable {
         reconcile()
     }
 
-    /// 某个窗口居中时用的宽度档位：按它所属 App 的设置，没设置过的 App 用默认档（中）。
+    /// 双窗层占用的窗口集合变了：这些窗口由双窗层摆放，不参与条带和居中浮层。
+    public mutating func setPairWindows(_ windows: Set<WindowID>) {
+        guard windows != pairWindows else { return }
+        pairWindows = windows
+        reconcile()
+    }
+
+    /// 某个窗口居中时用的宽度档位：按它所属 App 的设置，没设置过的 App 用默认档。
+    /// 混合模式下没设过的 App 用窄档：中间那条缝要留给居中浮层，默认「中」会把双窗整个盖住。
     public func centeredWidth(for window: WindowID) -> CenteredWidth {
-        guard let bundle = bundles[window] else { return .defaultWidth }
-        return centeredWidths[bundle] ?? .defaultWidth
+        let fallback: CenteredWidth = mode == .mixed ? .narrow : .defaultWidth
+        guard let bundle = bundles[window] else { return fallback }
+        return centeredWidths[bundle] ?? fallback
     }
 
     /// 只更新窗口与 App 的对应关系（新窗口被接管、App 退出等）。
@@ -100,9 +120,17 @@ public struct DisplayStrips: Sendable {
         reconcile()
     }
 
-    /// 该窗口是否要浮在屏幕正中：居中模式下全是，平铺模式下只有被标记的 App。
+    /// 该窗口是否要浮在屏幕正中：
+    /// - 居中模式：全是。
+    /// - 平铺模式：只有标了「居中」的 App。
+    /// - 混合模式：除双窗层以外的窗口全是。
     private func shouldCenter(_ window: WindowID) -> Bool {
-        mode == .centered || bundles[window].map { alwaysCentered.contains($0) } == true
+        if pairWindows.contains(window) { return false }
+        switch mode {
+        case .centered: return true
+        case .tiling: return bundles[window].map { rules[$0] == .centered } == true
+        case .mixed: return true
+        }
     }
 
     /// 按当前策略在「条带」和「居中浮层」之间搬家。只搬真正需要搬的窗口。
@@ -243,10 +271,17 @@ public struct DisplayStrips: Sendable {
     /// 居中窗口只在系统焦点确实落到它时调整；后台窗口等用户切过去再处理。
     /// 内部记住的焦点可能已经过时，不能据此改后台窗口的位置或堆叠顺序。
     /// 平铺窗口仍需一起移动，才能保持条带的列顺序和滚动效果。
+    ///
+    /// 混合模式例外：居中浮层是常驻的一层（双窗在下面，浮层在上面），
+    /// 里面的窗口都要摆到屏幕正中，不等焦点。
     public func shouldApplyLayout(to window: WindowID, systemFocusedWindow: WindowID?) -> Bool {
         guard !isSuspended(window), displayID(for: window) != nil else { return false }
+        if centersAllWindows { return true }
         return !isCentered(window) || window == systemFocusedWindow
     }
+
+    /// 混合模式下所有居中窗口都要写位置（居中浮层是常驻的一层）。
+    public var centersAllWindows: Bool { mode == .mixed }
 
     // MARK: - 焦点
 
@@ -273,7 +308,8 @@ public struct DisplayStrips: Sendable {
 
     private mutating func focusStep(_ move: (inout Strip) -> Bool,
                                     centeredIndex: (Int?, Int) -> Int) -> Bool {
-        if mode == .centered {
+        // 居中和混合模式都没有可滚动的条带，焦点在居中浮层里循环。
+        if mode != .tiling {
             let windows = centered.filter { $0.displayID == activeID }.map(\.column.window)
             let previous = focusedCentered.flatMap { windows.firstIndex(of: $0) }
             let next = centeredIndex(previous, windows.count)
@@ -389,7 +425,7 @@ public struct DisplayStrips: Sendable {
             return Placement(window: entry.column.window,
                              frame: centeredFrame(in: display.viewport, width: centeredWidth(for: entry.column.window)),
                              visibility: .visible, isFocused: entry.column.window == focusedCentered)
-        }).filter { suspended[$0.window] == nil }
+        }).filter { suspended[$0.window] == nil && !pairWindows.contains($0.window) }
     }
 
     /// 平铺模式下某屏只剩一个窗口时它会居中，宽度按那个窗口所属 App 的档位。

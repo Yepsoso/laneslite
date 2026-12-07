@@ -70,7 +70,7 @@ struct CenteredWidthTests {
 
     @Test func centeredModeUsesEachAppsOwnWidth() throws {
         var d = DisplayStrips(displays: [main], mode: .centered)
-        d.setPolicy(mode: .centered, apps: [],
+        d.setPolicy(mode: .centered, rules: [:],
                     bundles: [WindowID(1): "app.a", WindowID(2): "app.b"],
                     widths: ["app.a": .narrow, "app.b": .wide])
         d.insert(WindowID(1), on: "main", focus: true)
@@ -88,7 +88,7 @@ struct CenteredWidthTests {
 
     @Test func tilingModeSingleWindowUsesItsAppsWidth() throws {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [WindowID(1): "app.a"], widths: ["app.a": .wide])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [WindowID(1): "app.a"], widths: ["app.a": .wide])
         d.insert(WindowID(1), on: "main", focus: true)
 
         let p = try #require(d.layout().first)
@@ -98,7 +98,7 @@ struct CenteredWidthTests {
 
     @Test func alwaysCenteredAppUsesItsOwnWidth() throws {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: ["app.a"], bundles: [WindowID(1): "app.a"], widths: ["app.a": .narrow])
+        d.setPolicy(mode: .tiling, rules: ["app.a": .centered], bundles: [WindowID(1): "app.a"], widths: ["app.a": .narrow])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
 
@@ -109,18 +109,18 @@ struct CenteredWidthTests {
 
     @Test func changingTheWidthRearrangesRightAway() throws {
         var d = DisplayStrips(displays: [main], mode: .centered)
-        d.setPolicy(mode: .centered, apps: [], bundles: [WindowID(1): "app.a"], widths: ["app.a": .medium])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [WindowID(1): "app.a"], widths: ["app.a": .medium])
         d.insert(WindowID(1), on: "main", focus: true)
         #expect(abs(try #require(d.layout().first).frame.width - main.viewport.width * CenteredWidth.medium.ratio) < 0.001)
 
         // 换成「宽」，不用重开关窗就要立刻按新宽度摆。
-        d.setPolicy(mode: .centered, apps: [], bundles: [WindowID(1): "app.a"], widths: ["app.a": .wide])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [WindowID(1): "app.a"], widths: ["app.a": .wide])
         #expect(abs(try #require(d.layout().first).frame.width - main.viewport.width * CenteredWidth.wide.ratio) < 0.001)
     }
 
     @Test func windowWithoutKnownAppUsesDefaultWidth() throws {
         var d = DisplayStrips(displays: [main], mode: .centered)
-        d.setPolicy(mode: .centered, apps: [], bundles: [:], widths: ["app.a": .wide])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:], widths: ["app.a": .wide])
         d.insert(WindowID(1), on: "main", focus: true)
         let p = try #require(d.layout().first)
         #expect(abs(p.frame.width - main.viewport.width * CenteredWidth.defaultWidth.ratio) < 0.001,

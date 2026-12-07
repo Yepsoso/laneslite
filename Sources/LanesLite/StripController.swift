@@ -10,6 +10,7 @@ final class StripController {
         case focusLeft, focusRight, focusFirst, focusLast
         case moveLeft, moveRight, screenPrevious, screenNext
         case cycleWidth, center, toggleFloat, toggleAlwaysCentered, cycleCenteredWidth
+        case toggleMixed, cyclePairWidth
     }
 
     /// 菜单栏要显示的状态：按钮上的短标签 + 菜单里的详细说明。
@@ -24,6 +25,13 @@ final class StripController {
         var centeredWidthAppName: String?
         /// 实际生效的「循环居中宽度」快捷键；一个候选键都没注册上时是 nil。
         var widthShortcut: String?
+        /// 实际生效的「循环双窗宽度」快捷键；一个候选键都没注册上时是 nil。
+        var pairWidthShortcut: String?
+        /// 当前焦点 App 的 bundleID；没有焦点 App 时是 nil。
+        var focusedBundleID: String?
+        /// 双窗左、右两侧各自的宽度档位。
+        var pairWidthLeft: CenteredWidth = .defaultWidth
+        var pairWidthRight: CenteredWidth = .defaultWidth
     }
 
     var onStateChange: ((StatusState) -> Void)?
@@ -41,8 +49,15 @@ final class StripController {
     private var suspendedAt: [WindowID: Date] = [:]
     private var originalFrames: [WindowID: CGRect] = [:]
     private var pair = TilePair()
-    private var pairDisplayID: String?
     private var isPairActive: Bool { !pair.isEmpty }
+    /// 窗口获得焦点的先后顺序：混合模式下同一侧有多个候选时，最近聚焦的占位。
+    private var focusRank: [WindowID: Int] = [:]
+    private var focusCounter = 0
+
+    private func noteFocus(_ id: WindowID) {
+        focusCounter += 1
+        focusRank[id] = focusCounter
+    }
 
     /// 菜单按窗口而不是按 App 选择，同一个 App 的多个窗口也能分别选。
     func tileCandidates() -> [(WindowID, String)] {
@@ -55,18 +70,31 @@ final class StripController {
 
     func selectTile(_ id: WindowID, slot: Int) {
         guard pair.slots.indices.contains(slot), let w = windows[id], w.isTileable else { return }
-        if !isPairActive { pairDisplayID = displayID(for: w) }
-        pair.assign(id, to: slot)
-        modes.mode = .tiling
+        pair.assign(id, to: slot, width: modes.pairWidth(for: slot), displayID: displayID(for: w))
+        modes.setMode(.tiling)
         modesChanged()
         if !paused { w.focus() }
     }
 
+    /// 双窗左右两侧各自所在屏幕的可用区；空槽借用另一侧。
+    private func pairViewports() -> [Rect] {
+        var out: [Rect] = []
+        for slot in 0...1 {
+            guard let id = pair.slots[slot],
+                  let displayID = desktop.displayID(for: id),
+                  let display = desktop.displays.first(where: { $0.id == displayID }) else { continue }
+            out.append(display.viewport)
+        }
+        guard let first = out.first else { return [] }
+        while out.count < 2 { out.append(first) }
+        return out
+    }
+
     /// 切入窗口之前先核对旧槽位，避免把已经空出的区域当成仍被占用。
     private func focusTile(_ id: WindowID) {
-        if pairDisplayID == nil, let w = windows[id] { pairDisplayID = displayID(for: w) }
-        if let display = desktop.displays.first(where: { $0.id == pairDisplayID }) {
-            let targets = TilePair.frames(in: display.viewport)
+        let viewports = pairViewports()
+        if !viewports.isEmpty {
+            let targets = pair.frames(in: viewports, gap: desktop.config.gap)
             var frames: [WindowID: Rect] = [:]
             for (slot, current) in pair.slots.enumerated() {
                 guard let current, let w = windows[current],
@@ -76,16 +104,17 @@ final class StripController {
                     ? targets[slot] : w.frame.map { Rect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
                         ?? targets[slot]
             }
-            pair.reconcile(frames: frames, viewport: display.viewport)
+            pair.reconcile(current: frames, targets: targets)
         }
         pair.focus(id)
     }
 
     private func writePair(retryOnFailure: Bool) {
-        guard let display = desktop.displays.first(where: { $0.id == pairDisplayID })
-                ?? desktop.displays.first else { return }
-        pairDisplayID = display.id
-        let frames = TilePair.frames(in: display.viewport)
+        // 用户正在拖窗口时不能写回：布局跟用户抢，窗口会被拽回原位。
+        guard !suppressLayoutWrites else { return }
+        let viewports = pairViewports()
+        guard !viewports.isEmpty else { return }
+        let frames = pair.frames(in: viewports, gap: desktop.config.gap)
         for (slot, id) in pair.slots.enumerated() {
             guard let id, let w = windows[id], !w.isMinimized,
                   !w.appIsHidden, !w.isFullScreen else { continue }
@@ -94,10 +123,66 @@ final class StripController {
         }
     }
 
+    /// 双窗层占用的窗口集合：它们由双窗层自己摆放，不参与条带和居中浮层。
+    private var pairOwnedWindows: Set<WindowID> {
+        Set(pair.slots.compactMap { $0 })
+    }
+
+    /// 混合模式：按规则决定左右两个槽位装哪个窗口。
+    /// 同一侧有多个候选时，最近获得焦点的那个占位；其余窗口留给居中浮层。
+    private func syncMixedPair() {
+        var left: WindowID?
+        var right: WindowID?
+        for (id, w) in windows {
+            guard w.isTileable, !desktop.isSuspended(id),
+                  let bundle = bundleID(for: id),
+                  let slot = modes.rule(for: bundle)?.pairSlot else { continue }
+            let current = slot == 0 ? left : right
+            if let current {
+                let rank = focusRank[id] ?? 0
+                let currentRank = focusRank[current] ?? 0
+                // 焦点更新过的优先；一样新就按窗口序号定一个稳定的顺序。
+                guard rank > currentRank || (rank == currentRank && id.raw < current.raw) else { continue }
+            }
+            if slot == 0 { left = id } else { right = id }
+        }
+        let desired = [left, right]
+        var changed = false
+        for slot in 0...1 {
+            if pair.slots[slot] != desired[slot] { changed = true; break }
+            if desired[slot] != nil, pair.widths[slot] != modes.pairWidth(for: slot) { changed = true; break }
+        }
+        guard changed else { return }
+        pair = TilePair()
+        for (slot, id) in desired.enumerated() {
+            guard let id else { continue }
+            pair.assign(id, to: slot, width: modes.pairWidth(for: slot), displayID: desktop.displayID(for: id))
+        }
+    }
+
+    /// 双窗模式下把其余窗口停靠到屏外：双窗之外不留任何遮挡。
+    /// 居中浮层里的窗口不动，它本来就该浮在上面。
+    private func parkOthers(retryOnFailure: Bool) {
+        let sliver = max(1, desktop.config.parking.sliver)
+        for (id, w) in windows {
+            if pair.slots.contains(id) { continue }
+            if desktop.isCentered(id) { continue }
+            guard !w.isMinimized, !w.appIsHidden, !w.isFullScreen,
+                  !desktop.isSuspended(id), let size = w.size else { continue }
+            guard let displayID = desktop.displayID(for: id),
+                  let display = desktop.displays.first(where: { $0.id == displayID }) else { continue }
+            let frame = Rect(x: display.viewport.minX - size.width + min(size.width, sliver),
+                             y: display.viewport.y, width: size.width, height: size.height)
+            if !w.applyFrame(frame.cgRect), retryOnFailure { scheduleLayoutRetry() }
+        }
+    }
+
     private var nextID = 1
     private var paused = false
     /// 实际生效的「循环居中宽度」快捷键显示名（⌃⌥W 被占用时会是备用键）。
     private(set) var widthShortcut: String?
+    /// 实际生效的「循环双窗宽度」快捷键显示名（⌃⌥V 被占用时会是备用键）。
+    private(set) var pairWidthShortcut: String?
 
     private let tracker = WindowTracker()
     private let hotKeys = HotKeyCenter()
@@ -113,7 +198,7 @@ final class StripController {
 
     init(config: StripConfig = StripConfig(centerMode: .alwaysIncludingEdges)) {
         desktop = DisplayStrips(displays: ScreenGeometry.displays, config: config, mode: modes.mode)
-        desktop.setPolicy(mode: modes.mode, apps: modes.apps, bundles: [:], widths: modes.widths)
+        desktop.setPolicy(mode: modes.mode, rules: modes.rules, bundles: [:], widths: modes.widths)
     }
 
     // MARK: - 生命周期
@@ -124,7 +209,9 @@ final class StripController {
         adoptExistingWindows()
 
         // 注册默认快捷键；⌃⌥W 被别的 App 抢走时会自动退到备用键，这里记住实际生效的那个。
-        widthShortcut = DefaultKeymap.install(on: hotKeys, controller: self)
+        let shortcuts = DefaultKeymap.install(on: hotKeys, controller: self)
+        widthShortcut = shortcuts.width
+        pairWidthShortcut = shortcuts.pairWidth
 
         scrollTap.onScroll = { [weak self] dx in self?.scrollBy(dx) }
         scrollTap.onScrollEnd = { [weak self] in self?.snapAfterScroll() }
@@ -158,6 +245,7 @@ final class StripController {
         saveSession()
         animationTimer?.invalidate()
         layoutRetry?.invalidate()
+        stopMouseWatch()
         if let screenToken { NotificationCenter.default.removeObserver(screenToken) }
         scrollTap.stop()
         hotKeys.unregisterAll()
@@ -176,6 +264,7 @@ final class StripController {
             animationTimer?.invalidate()
             layoutRetry?.invalidate()
             layoutRetry = nil
+            stopMouseWatch()
             // 暂停时把屏外窗口拉回来，免得用户找不到。
             scrollTap.stop()
             for (id, frame) in originalFrames {
@@ -190,19 +279,55 @@ final class StripController {
         retileAll()
     }
 
-    /// 切换全局模式（居中 / 平铺），已有窗口立刻重排一次。
+    /// 切换全局模式（居中 / 平铺 / 混合），已有窗口立刻重排一次。
     func setMode(_ mode: LayoutMode) {
         pair = TilePair()
-        pairDisplayID = nil
-        modes.mode = mode
+        modes.setMode(mode)
         refreshSystemFocus()
         modesChanged()
     }
 
-    /// 从「总是居中」名单里去掉一个 App。
-    func removeCenteredApp(_ bundleID: String) {
-        guard modes.apps.remove(bundleID) != nil else { return }
+    /// 给某个 App 定规则；rule 传 nil 表示清掉规则（跟着全局模式走）。
+    func setRule(_ rule: WindowRule?, for bundleID: String) {
+        guard !bundleID.isEmpty else { return }
+        guard modes.rule(for: bundleID) != rule else { return }
+        applyRule(rule, for: bundleID)
         modesChanged()
+    }
+
+    /// 改某个 App 的规则（nil = 清掉，跟随全局模式）。
+    private func applyRule(_ rule: WindowRule?, for bundleID: String) {
+        if let rule { modes.setRule(rule, for: bundleID) } else { modes.removeRule(for: bundleID) }
+        // 显式 App 规则优先于手动浮动；把该 App 的可管理窗口重新接管。
+        if let focused = tracker.focusedWindow(),
+           NSRunningApplication(processIdentifier: focused.pid)?.bundleIdentifier == bundleID {
+            let matching = floating.filter { $0.pid == focused.pid }
+            floating.removeAll { $0.pid == focused.pid }
+            for w in matching { _ = adopt(w, focus: w.same(as: focused.element)) }
+        }
+    }
+
+    /// 双窗某一侧的宽度档位（0 = 左，1 = 右）。
+    func setPairWidth(_ width: CenteredWidth, for side: Int) {
+        guard modes.pairWidth(for: side) != width else { return }
+        modes.setPairWidth(width, for: side)
+        pair.setWidth(width, for: side)
+        modesChanged()
+    }
+
+    /// ⌃⌥V：在窄 → 中 → 宽之间循环双窗宽度（当前该调的那一侧）。
+    func cyclePairWidth() {
+        let side = focusedPairSide()
+        modes.cyclePairWidth(for: side)
+        pair.setWidth(modes.pairWidth(for: side), for: side)
+        modesChanged()
+    }
+
+    /// 当前该调哪一侧：混合模式看焦点窗口的规则，其余看当前选中的槽。
+    private func focusedPairSide() -> Int {
+        if modes.mode == .mixed, let bundle = focusedBundleID(),
+           let slot = modes.rule(for: bundle)?.pairSlot { return slot }
+        return pair.selected
     }
 
     /// bundleID 对应的 App 名称；App 没在运行时用 bundleID 兜底。
@@ -213,7 +338,7 @@ final class StripController {
 
     private func refreshPolicy() {
         let bundles = windows.compactMapValues { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier }
-        desktop.setPolicy(mode: modes.mode, apps: modes.apps, bundles: bundles, widths: modes.widths)
+        desktop.setPolicy(mode: modes.mode, rules: modes.rules, bundles: bundles, widths: modes.widths)
     }
 
     private func modesChanged() {
@@ -226,14 +351,7 @@ final class StripController {
     /// ⌃⌥C：把当前窗口所属的 App 标成「总是居中」，再按一次取消。
     private func toggleAlwaysCentered() {
         guard let bundleID = focusedBundleID() else { return }
-        modes.toggle(app: bundleID)
-        // 显式 App 规则优先于手动浮动；把该 App 的可管理窗口重新接管。
-        if let focused = tracker.focusedWindow() {
-            let matching = floating.filter { $0.pid == focused.pid }
-            floating.removeAll { $0.pid == focused.pid }
-            for w in matching { _ = adopt(w, focus: w.same(as: focused.element)) }
-        }
-        modesChanged()
+        setRule(modes.rule(for: bundleID) == .centered ? nil : .centered, for: bundleID)
     }
 
     /// 当前窗口所属的 App：优先用系统焦点窗口，没有就用 LanesLite 自己的焦点窗口。
@@ -243,6 +361,12 @@ final class StripController {
         if let id = desktop.focusedCentered ?? strip.focusedWindow, let w = windows[id],
            let bundle = NSRunningApplication(processIdentifier: w.pid)?.bundleIdentifier { return bundle }
         return nil
+    }
+
+    /// 某个被接管的窗口属于哪个 App。
+    private func bundleID(for id: WindowID) -> String? {
+        guard let w = windows[id] else { return nil }
+        return NSRunningApplication(processIdentifier: w.pid)?.bundleIdentifier
     }
 
     /// 菜单里直接给当前 App 选一档居中宽度。
@@ -282,9 +406,16 @@ final class StripController {
         if case .toggleAlwaysCentered = action { toggleAlwaysCentered(); return }
         // 宽度档位是「记住设置」，暂停时也允许改，恢复后按新档位摆放。
         if case .cycleCenteredWidth = action { cycleCenteredWidth(); return }
+        if case .cyclePairWidth = action { cyclePairWidth(); return }
+        if case .toggleMixed = action {
+            setMode(modes.mode == .mixed ? .tiling : .mixed)
+            return
+        }
         guard !paused else { return }
         syncActivity()
-        if isPairActive {
+        // 手动双窗（平铺模式）时方向键换的是左右槽位；
+        // 混合模式的双窗由规则决定，方向键在居中浮层里循环。
+        if isPairActive, modes.mode != .mixed {
             let slot: Int
             switch action {
             case .focusLeft, .focusFirst: slot = 0
@@ -315,6 +446,7 @@ final class StripController {
         case .toggleFloat: toggleFloat(); return
         case .toggleAlwaysCentered: return
         case .cycleCenteredWidth: return
+        case .toggleMixed, .cyclePairWidth: return
         }
         apply(animated: previousDisplay == desktop.activeID, from: before)
         focusCurrentWindow()
@@ -335,6 +467,118 @@ final class StripController {
             desktop.insert(register(w), on: displayID(for: w), focus: true)
         }
         apply(animated: false)
+    }
+
+    // MARK: - 混合模式：手动拖动窗口
+
+    /// 左键当前是否按着。同步读当前状态，鼠标刚按下那一刻就能查准，
+    /// 不用等事件通知——否则窗口会在手指碰到它的瞬间就被布局拽回原位。
+    private var leftMouseDown: Bool {
+        CGEventSource.buttonState(.combinedSessionState, button: .left)
+            // NSEvent 的按钮位里，左键是第 0 位；两处都查一遍更稳。
+            || (NSEvent.pressedMouseButtons & 1) != 0
+    }
+
+    /// 用户正在拖窗口时，布局不写回位置。
+    private var suppressLayoutWrites: Bool {
+        modes.mode == .mixed && leftMouseDown
+    }
+
+    /// 拖动开始时各窗口的实际位置：用来判断用户到底拖了哪个。
+    private var dragBaseline: [WindowID: Rect] = [:]
+    private var mouseWasDown = false
+    private var mouseTimer: Timer?
+
+    private func startMouseWatch() {
+        guard mouseTimer == nil else { return }
+        mouseTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            self?.pollMouse()
+        }
+    }
+
+    private func stopMouseWatch() {
+        mouseTimer?.invalidate()
+        mouseTimer = nil
+        mouseWasDown = false
+        dragBaseline = [:]
+    }
+
+    /// 盯着鼠标：按下时记下各窗口的位置，松开时判断用户拖了哪个窗口。
+    private func pollMouse() {
+        let down = leftMouseDown
+        guard down != mouseWasDown else { return }
+        mouseWasDown = down
+        if down {
+            dragBaseline = snapshotFrames()
+        } else {
+            let baseline = dragBaseline
+            dragBaseline = [:]
+            finishDrag(baseline: baseline)
+        }
+    }
+
+    /// 各窗口当前的实际位置。
+    private func snapshotFrames() -> [WindowID: Rect] {
+        var out: [WindowID: Rect] = [:]
+        for (id, w) in windows {
+            guard let f = w.frame else { continue }
+            out[id] = Rect(x: f.minX, y: f.minY, width: f.width, height: f.height)
+        }
+        return out
+    }
+
+    /// 松开鼠标：把用户拖过的那个窗口落到最相近的预设位置。
+    private func finishDrag(baseline: [WindowID: Rect], attempt: Int = 0) {
+        guard modes.mode == .mixed else { apply(animated: false); return }
+        let dragged = MixedSnap.draggedWindow(baseline: baseline, current: snapshotFrames())
+        // AX 报的位置可能还没跟上手：过一会儿再读一次再判断。
+        guard let dragged else {
+            guard attempt < 3 else {
+                // 只是点了一下：不算拖动，按原样重排一次。
+                apply(animated: false)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.finishDrag(baseline: baseline, attempt: attempt + 1)
+            }
+            return
+        }
+        snapDragged(dragged.window, to: dragged.frame)
+    }
+
+    /// 把拖完的窗口落到最相近的预设：定下它是双窗左 / 双窗右 / 居中，
+    /// 宽度取最接近的一档，然后重排一次。
+    private func snapDragged(_ id: WindowID, to frame: Rect) {
+        guard modes.mode == .mixed, let bundle = bundleID(for: id) else {
+            apply(animated: false)
+            return
+        }
+        guard let displayID = desktop.displayID(for: frame),
+              let display = desktop.displays.first(where: { $0.id == displayID }),
+              let placement = MixedSnap.nearest(to: frame, in: display.viewport) else {
+            apply(animated: false)
+            return
+        }
+        noteFocus(id)
+        // 拖到别的屏：模型里的归属屏也要换，否则下一轮布局会把它拽回原来那块屏。
+        if desktop.displayID(for: id) != displayID {
+            pair.remove(id)
+            desktop.remove(id)
+            desktop.insert(id, on: displayID, focus: false)
+        }
+        switch placement.slot {
+        case .left:
+            modes.setPairWidth(placement.width, for: 0)
+            applyRule(.pairLeft, for: bundle)
+        case .right:
+            modes.setPairWidth(placement.width, for: 1)
+            applyRule(.pairRight, for: bundle)
+        case .center:
+            modes.setWidth(placement.width, for: bundle)
+            // 居中就是「没指定双窗规则」，不留「总是居中」那条，免得影响平铺模式。
+            applyRule(nil, for: bundle)
+        }
+        modesChanged()
     }
 
     // MARK: - 滚动手势
@@ -431,6 +675,7 @@ final class StripController {
             guard let id = id(for: w.element) else { return }
             let before = strip.viewOffset
             let previousDisplay = desktop.activeID
+            noteFocus(id)
             desktop.focus(id)
             if !paused, isPairActive, w.isTileable { focusTile(id) }
             apply(animated: previousDisplay == desktop.activeID, from: before)
@@ -475,8 +720,23 @@ final class StripController {
         if modes.mode == .tiling && !isPairActive { scrollTap.start() }
         else { scrollTap.stop() }
 
+        // 只有混合模式才让用户手动拖窗口，其他模式维持原来的自动摆放。
+        if modes.mode == .mixed { startMouseWatch() }
+        else { stopMouseWatch() }
+
+        // 混合模式：按规则决定左右槽位装谁；双窗层的窗口不参与条带和居中浮层。
+        if modes.mode == .mixed { syncMixedPair() }
+        desktop.setPairWindows(pairOwnedWindows)
+
         if isPairActive {
+            // 双窗先摆到左右两侧，居中浮层再盖在上面（混合模式）。
             writePair(retryOnFailure: retryOnFailure)
+            write(desktop.layout().filter { desktop.isCentered($0.window) },
+                  retryOnFailure: retryOnFailure)
+            if modes.mode != .mixed {
+                // 手动双窗：其余窗口停靠到屏外，别挡住双窗。
+                parkOthers(retryOnFailure: retryOnFailure)
+            }
             return
         }
 
@@ -538,6 +798,8 @@ final class StripController {
     }
 
     private func write(_ placements: [Placement], reconcile: Bool = true, retryOnFailure: Bool) {
+        // 用户正在拖窗口时不能写回：布局跟用户抢，窗口会被拽回原位。
+        guard !suppressLayoutWrites else { return }
         var widthChanged = false
         let focusedID = tracker.focusedWindow().flatMap { id(for: $0.element) }
         for p in placements {
@@ -547,7 +809,9 @@ final class StripController {
             guard desktop.shouldApplyLayout(to: p.window, systemFocusedWindow: focusedID),
                   !w.isMinimized, !w.appIsHidden, !w.isFullScreen else { continue }
             // AX 查询期间用户仍可能切到别处；写入居中窗口前再确认一次。
-            if desktop.isCentered(p.window), tracker.focusedWindow()?.same(as: w.element) != true { continue }
+            // 混合模式的居中浮层是常驻的一层，里面的窗口都要摆好，不等焦点。
+            if desktop.isCentered(p.window), !desktop.centersAllWindows,
+               tracker.focusedWindow()?.same(as: w.element) != true { continue }
             guard w.applyFrame(p.frame.cgRect) else {
                 if retryOnFailure { scheduleLayoutRetry() }
                 continue
@@ -564,6 +828,7 @@ final class StripController {
         guard let id = desktop.focusedCentered ?? strip.focusedWindow else { return }
         guard let w = windows[id], !desktop.isSuspended(id), !w.isMinimized,
               !w.appIsHidden, !w.isFullScreen else { return }
+        noteFocus(id)
         w.focus()
         // 居中窗口在系统确认它获得焦点后才可写入，补查一次以防 AX 通知没有送达。
         if desktop.isCentered(id) { tracker.recheckFocus(of: w.pid) }
@@ -571,26 +836,37 @@ final class StripController {
 
     private func notify() {
         let short: String, detail: String
-        if modes.mode == .centered {
+        switch modes.mode {
+        case .centered:
             let count = desktop.centered.count
             short = count > 1 ? "居中\(count)" : "居中"
             detail = "居中模式 · \(count) 个窗口叠在屏幕正中"
-        } else if isPairActive {
-            short = "双窗"
-            detail = "双窗平铺 · 当前替换\(pair.selected == 0 ? "左" : "右")侧窗口"
-        } else if desktop.focusedCentered != nil {
-            short = "总是居中"
-            detail = "平铺模式 · 焦点窗口总是居中"
-        } else {
-            short = "平铺 \(strip.positionLabel)"
-            detail = "滚动平铺 · \(strip.columns.count) 个窗口"
+        case .mixed:
+            let pairCount = pair.slots.compactMap { $0 }.count
+            short = "混合"
+            detail = "混合模式 · 双窗 \(pairCount)/2 · 居中浮层 \(desktop.centered.count) 个窗口"
+        case .tiling:
+            if isPairActive {
+                short = "双窗"
+                detail = "双窗平铺 · 当前替换\(pair.selected == 0 ? "左" : "右")侧窗口"
+            } else if desktop.focusedCentered != nil {
+                short = "总是居中"
+                detail = "平铺模式 · 焦点窗口总是居中"
+            } else {
+                short = "平铺 \(strip.positionLabel)"
+                detail = "滚动平铺 · \(strip.columns.count) 个窗口"
+            }
         }
         let bundle = focusedBundleID()
         let width = bundle.map { modes.width(for: $0) } ?? .defaultWidth
         onStateChange?(StatusState(short: short, detail: detail, paused: paused, isPairActive: isPairActive,
                                   centeredWidth: width,
                                   centeredWidthAppName: bundle.map { displayName(for: $0) },
-                                  widthShortcut: widthShortcut))
+                                  widthShortcut: widthShortcut,
+                                  pairWidthShortcut: pairWidthShortcut,
+                                  focusedBundleID: bundle,
+                                  pairWidthLeft: modes.pairWidth(for: 0),
+                                  pairWidthRight: modes.pairWidth(for: 1)))
     }
 
     @discardableResult
@@ -601,6 +877,7 @@ final class StripController {
         if let known = id(for: window.element), desktop.isSuspended(known) {
             guard window.canTile(ignoringMinimized: ignoringMinimized) else { return false }
             desktop.resume(known, focus: focus)
+            if focus { noteFocus(known) }
             suspendedAt.removeValue(forKey: known)
             refreshPolicy()
             return true
@@ -609,6 +886,7 @@ final class StripController {
         let id = register(window)
         guard desktop.displayID(for: id) == nil else { return false }
         desktop.insert(id, on: displayID(for: window), focus: focus)
+        if focus { noteFocus(id) }
         refreshPolicy()
         return true
     }
@@ -664,7 +942,6 @@ final class StripController {
 
     private func removeFromPair(_ id: WindowID) {
         pair.remove(id)
-        if !isPairActive { pairDisplayID = nil }
     }
 }
 #endif

@@ -34,6 +34,11 @@ public struct StripConfig: Equatable, Sendable {
     public static let centeredWidthRatioWide = 0.9
     /// 默认档（中）的比例；没设置过宽度的 App 都用它。
     public static let centeredWidthRatio = centeredWidthRatioMedium
+    /// 双窗两侧的宽度档（相对可用屏宽）：窄 1/3、中 1/2、宽 2/3。
+    /// 左右两侧各记各的一档，两边加起来超屏宽时按比例缩。
+    public static let pairWidthRatioNarrow = 1.0 / 3.0
+    public static let pairWidthRatioMedium = 0.5
+    public static let pairWidthRatioWide = 2.0 / 3.0
     /// 列与列之间、列与屏幕边缘之间的间距。
     public var gap: Double
     /// ⌃⌥R 循环的宽度预设。

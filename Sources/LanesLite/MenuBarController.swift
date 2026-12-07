@@ -2,11 +2,19 @@
 import AppKit
 import StripCore
 
-/// 菜单栏图标：显示当前状态，提供暂停、模式切换、居中宽度、「总是居中」名单、权限入口、退出。
+/// 菜单栏图标：显示当前状态，提供暂停、模式切换、窗口规则、双窗宽度、居中宽度、权限入口、退出。
 final class MenuBarController: NSObject, NSMenuDelegate {
     var tileCandidates: (() -> [(WindowID, String)])?
     var onSelectTile: ((WindowID, Int) -> Void)?
+    /// 给某个 App 定规则；rule 为 nil 表示清掉规则（跟着全局模式走）。
+    var onSetRule: ((String, WindowRule?) -> Void)?
+    /// 双窗某一侧的宽度档位（0 = 左，1 = 右）。
+    var onSetPairWidth: ((Int, CenteredWidth) -> Void)?
     private var isPairActive = false
+    private var focusedBundleID: String?
+    /// 最近一次拿到的规则表和 App 名字回调：焦点换人时用来重建「窗口规则」子菜单。
+    private var currentModes: WindowModes?
+    private var nameForBundle: ((String) -> String)?
     private let pairItem = NSMenuItem(title: "选择平铺窗口", action: nil, keyEquivalent: "")
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -45,27 +53,38 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     var onTogglePause: (() -> Void)?
-    /// 切换全局模式（居中 / 平铺）。
+    /// 切换全局模式（居中 / 平铺 / 混合）。
     var onSetMode: ((LayoutMode) -> Void)?
     /// 给当前 App 选一档居中宽度（窄 / 中 / 宽）。
     var onSetCenteredWidth: ((CenteredWidth) -> Void)?
-    /// 从「总是居中」名单里移除一个 App（bundleID）。
-    var onRemoveAlwaysCenteredApp: ((String) -> Void)?
     var onRetile: (() -> Void)?
     var onQuit: (() -> Void)?
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
+
+    /// 菜单栏图标所在的 status item：tooltip 守卫要靠它判断鼠标是否停在图标上。
+    var statusItem: NSStatusItem { item }
     private let stateItem = NSMenuItem(title: "启动中…", action: nil, keyEquivalent: "")
     private let pauseItem = NSMenuItem(title: "暂停 (⌃⌥Q)", action: #selector(togglePause), keyEquivalent: "")
     private let modeItem = NSMenuItem(title: "窗口模式", action: nil, keyEquivalent: "")
     private let centeredModeItem = NSMenuItem(title: "居中", action: #selector(setCenteredMode), keyEquivalent: "")
     private let tilingModeItem = NSMenuItem(title: "平铺", action: #selector(setTilingMode), keyEquivalent: "")
+    private let mixedModeItem = NSMenuItem(title: "混合", action: #selector(setMixedMode), keyEquivalent: "")
+    private let rulesItem = NSMenuItem(title: "窗口规则", action: nil, keyEquivalent: "")
+    private let pairWidthItem = NSMenuItem(title: "双窗宽度", action: nil, keyEquivalent: "")
+    private let leftPairWidthItem = NSMenuItem(title: "左窗宽度", action: nil, keyEquivalent: "")
+    private let rightPairWidthItem = NSMenuItem(title: "右窗宽度", action: nil, keyEquivalent: "")
+    private let leftNarrowPairItem = NSMenuItem(title: "窄（1/3 屏宽）", action: #selector(setLeftNarrowPair), keyEquivalent: "")
+    private let leftMediumPairItem = NSMenuItem(title: "中（1/2 屏宽）", action: #selector(setLeftMediumPair), keyEquivalent: "")
+    private let leftWidePairItem = NSMenuItem(title: "宽（2/3 屏宽）", action: #selector(setLeftWidePair), keyEquivalent: "")
+    private let rightNarrowPairItem = NSMenuItem(title: "窄（1/3 屏宽）", action: #selector(setRightNarrowPair), keyEquivalent: "")
+    private let rightMediumPairItem = NSMenuItem(title: "中（1/2 屏宽）", action: #selector(setRightMediumPair), keyEquivalent: "")
+    private let rightWidePairItem = NSMenuItem(title: "宽（2/3 屏宽）", action: #selector(setRightWidePair), keyEquivalent: "")
     private let widthItem = NSMenuItem(title: "当前 App 居中宽度", action: nil, keyEquivalent: "")
     private let narrowItem = NSMenuItem(title: "\(CenteredWidth.narrow.displayName)（1/2 屏宽）", action: #selector(setNarrow), keyEquivalent: "")
     private let mediumItem = NSMenuItem(title: "\(CenteredWidth.medium.displayName)（3/4 屏宽）", action: #selector(setMedium), keyEquivalent: "")
     private let wideItem = NSMenuItem(title: "\(CenteredWidth.wide.displayName)（9/10 屏宽）", action: #selector(setWide), keyEquivalent: "")
-    private let alwaysCenteredItem = NSMenuItem(title: "总是居中的 App", action: nil, keyEquivalent: "")
     private var warningItems: [NSMenuItem] = []
 
     override init() {
@@ -82,19 +101,43 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         pauseItem.target = self
         menu.addItem(pauseItem)
 
-        // 模式二选一：两个菜单项共用一个状态，勾选的那个就是当前模式。
+        // 模式三选一：三个菜单项共用一个状态，勾选的那个就是当前模式。
         let modeMenu = NSMenu()
         centeredModeItem.target = self
         tilingModeItem.target = self
+        mixedModeItem.target = self
         centeredModeItem.state = .on
         modeMenu.addItem(centeredModeItem)
         modeMenu.addItem(tilingModeItem)
+        modeMenu.addItem(mixedModeItem)
         modeItem.submenu = modeMenu
         menu.addItem(modeItem)
-        menu.addItem(pairItem)
 
-        alwaysCenteredItem.submenu = NSMenu()
-        menu.addItem(alwaysCenteredItem)
+        rulesItem.submenu = NSMenu()
+        menu.addItem(rulesItem)
+
+        // 双窗左右两侧各三档宽度。
+        let pairWidthMenu = NSMenu()
+        let leftMenu = NSMenu()
+        for item in [leftNarrowPairItem, leftMediumPairItem, leftWidePairItem] { item.target = self }
+        leftMediumPairItem.state = .on
+        leftMenu.addItem(leftNarrowPairItem)
+        leftMenu.addItem(leftMediumPairItem)
+        leftMenu.addItem(leftWidePairItem)
+        leftPairWidthItem.submenu = leftMenu
+        let rightMenu = NSMenu()
+        for item in [rightNarrowPairItem, rightMediumPairItem, rightWidePairItem] { item.target = self }
+        rightMediumPairItem.state = .on
+        rightMenu.addItem(rightNarrowPairItem)
+        rightMenu.addItem(rightMediumPairItem)
+        rightMenu.addItem(rightWidePairItem)
+        rightPairWidthItem.submenu = rightMenu
+        pairWidthMenu.addItem(leftPairWidthItem)
+        pairWidthMenu.addItem(rightPairWidthItem)
+        pairWidthItem.submenu = pairWidthMenu
+        menu.addItem(pairWidthItem)
+
+        menu.addItem(pairItem)
 
         // 居中宽度三选一：窄 / 中 / 宽，勾选的是当前 App 用的那档。
         let widthMenu = NSMenu()
@@ -131,8 +174,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         stateItem.title = state.paused ? "已暂停（\(state.detail)）" : state.detail
         pauseItem.title = state.paused ? "继续 (⌃⌥Q)" : "暂停 (⌃⌥Q)"
         isPairActive = state.isPairActive
+        let focusChanged = state.focusedBundleID != focusedBundleID
+        focusedBundleID = state.focusedBundleID
         pairItem.title = state.isPairActive ? "双窗平铺" : "选择平铺窗口"
         updateWidth(state.centeredWidth, appName: state.centeredWidthAppName, shortcut: state.widthShortcut)
+        updatePairWidth(left: state.pairWidthLeft, right: state.pairWidthRight, shortcut: state.pairWidthShortcut)
+        // 焦点换了 App，「窗口规则」里的「当前 App」那一行也要跟着换。
+        if focusChanged { rebuildRulesMenu() }
     }
 
     /// 刷新「当前 App 居中宽度」子菜单：勾选当前档位，标题里带上 App 名和实际生效的快捷键。
@@ -150,28 +198,72 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         widthItem.title = title
     }
 
-    /// 刷新模式单选状态和「总是居中」名单。
-    func updateModes(_ modes: WindowModes, nameFor: (String) -> String) {
+    /// 刷新双窗左右两侧的宽度勾选状态。
+    private func updatePairWidth(left: CenteredWidth, right: CenteredWidth, shortcut: String?) {
+        leftNarrowPairItem.state = left == .narrow ? .on : .off
+        leftMediumPairItem.state = left == .medium ? .on : .off
+        leftWidePairItem.state = left == .wide ? .on : .off
+        rightNarrowPairItem.state = right == .narrow ? .on : .off
+        rightMediumPairItem.state = right == .medium ? .on : .off
+        rightWidePairItem.state = right == .wide ? .on : .off
+        var title = "双窗宽度"
+        if let shortcut { title += " \(shortcut)" }
+        pairWidthItem.title = title
+    }
+
+    /// 刷新模式单选状态和「窗口规则」子菜单。
+    func updateModes(_ modes: WindowModes, nameFor: @escaping (String) -> String) {
         centeredModeItem.state = modes.mode == .centered ? .on : .off
         tilingModeItem.state = modes.mode == .tiling ? .on : .off
-        let submenu = alwaysCenteredItem.submenu ?? NSMenu()
+        mixedModeItem.state = modes.mode == .mixed ? .on : .off
+        currentModes = modes
+        nameForBundle = nameFor
+        rebuildRulesMenu()
+    }
+
+    /// 重建「窗口规则」子菜单：焦点 App 那一行 + 所有定过规则的 App。
+    private func rebuildRulesMenu() {
+        guard let modes = currentModes else { return }
+        let nameFor = nameForBundle ?? { $0 }
+        let submenu = rulesItem.submenu ?? NSMenu()
         submenu.removeAllItems()
-        if modes.apps.isEmpty {
+        // 焦点 App 已经在上面单独列了，列表里就不再重复一遍。
+        let others = modes.markedApps.filter { $0 != focusedBundleID }
+        if let bundleID = focusedBundleID {
+            let entry = NSMenuItem(title: "当前 App：\(nameFor(bundleID))", action: nil, keyEquivalent: "")
+            entry.submenu = ruleMenu(for: bundleID, current: modes.rule(for: bundleID))
+            submenu.addItem(entry)
+            if !others.isEmpty { submenu.addItem(.separator()) }
+        }
+        for bundleID in others {
+            let entry = NSMenuItem(title: nameFor(bundleID), action: nil, keyEquivalent: "")
+            entry.submenu = ruleMenu(for: bundleID, current: modes.rule(for: bundleID))
+            submenu.addItem(entry)
+        }
+        if submenu.items.isEmpty {
             let empty = NSMenuItem(title: "（空）", action: nil, keyEquivalent: "")
             empty.isEnabled = false
             submenu.addItem(empty)
-        } else {
-            for bundleID in modes.apps.sorted() {
-                let entry = NSMenuItem(title: nameFor(bundleID), action: nil, keyEquivalent: "")
-                let remove = NSMenuItem(title: "移除", action: #selector(removeAlwaysCenteredApp(_:)), keyEquivalent: "")
-                remove.target = self
-                remove.representedObject = bundleID
-                entry.submenu = NSMenu()
-                entry.submenu?.addItem(remove)
-                submenu.addItem(entry)
-            }
         }
-        alwaysCenteredItem.submenu = submenu
+        rulesItem.submenu = submenu
+    }
+
+    /// 一个 App 的规则子菜单：跟随全局模式 / 平铺 / 居中 / 双窗左 / 双窗右。
+    /// 选「跟随全局模式」就是清掉规则。
+    private func ruleMenu(for bundleID: String, current: WindowRule?) -> NSMenu {
+        let submenu = NSMenu()
+        let options: [(String, WindowRule?)] = [
+            ("跟随全局模式", nil), ("平铺", .tiling), ("居中", .centered),
+            ("双窗左", .pairLeft), ("双窗右", .pairRight),
+        ]
+        for (title, rule) in options {
+            let item = NSMenuItem(title: title, action: #selector(setRule(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = (bundleID, rule?.rawValue ?? "")
+            item.state = rule == current ? .on : .off
+            submenu.addItem(item)
+        }
+        return submenu
     }
 
     func showWarnings(_ warnings: [String]) {
@@ -187,12 +279,19 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func togglePause() { onTogglePause?() }
     @objc private func setCenteredMode() { onSetMode?(.centered) }
     @objc private func setTilingMode() { onSetMode?(.tiling) }
+    @objc private func setMixedMode() { onSetMode?(.mixed) }
     @objc private func setNarrow() { onSetCenteredWidth?(.narrow) }
     @objc private func setMedium() { onSetCenteredWidth?(.medium) }
     @objc private func setWide() { onSetCenteredWidth?(.wide) }
-    @objc private func removeAlwaysCenteredApp(_ sender: NSMenuItem) {
-        guard let bundleID = sender.representedObject as? String else { return }
-        onRemoveAlwaysCenteredApp?(bundleID)
+    @objc private func setLeftNarrowPair() { onSetPairWidth?(0, .narrow) }
+    @objc private func setLeftMediumPair() { onSetPairWidth?(0, .medium) }
+    @objc private func setLeftWidePair() { onSetPairWidth?(0, .wide) }
+    @objc private func setRightNarrowPair() { onSetPairWidth?(1, .narrow) }
+    @objc private func setRightMediumPair() { onSetPairWidth?(1, .medium) }
+    @objc private func setRightWidePair() { onSetPairWidth?(1, .wide) }
+    @objc private func setRule(_ sender: NSMenuItem) {
+        guard let (bundleID, raw) = sender.representedObject as? (String, String) else { return }
+        onSetRule?(bundleID, raw.isEmpty ? nil : WindowRule(rawValue: raw))
     }
     @objc private func retile() { onRetile?() }
     @objc private func quit() { onQuit?() }

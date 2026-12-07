@@ -80,10 +80,17 @@ enum DefaultKeymap {
         (kVK_ANSI_N, "⌃⌥N"),
     ]
 
+    /// 「循环双窗宽度」的候选键：⌃⌥V 优先，被占用时退到备用键。
+    static let pairWidthCandidates: [(keyCode: Int, label: String)] = [
+        (kVK_ANSI_V, "⌃⌥V"),
+        (kVK_ANSI_B, "⌃⌥B"),
+        (kVK_ANSI_U, "⌃⌥U"),
+    ]
+
     /// 注册全部默认快捷键。
-    /// - Returns: 实际生效的「循环居中宽度」快捷键显示名；一个候选都没注册上时是 nil。
+    /// - Returns: 实际生效的两个宽度快捷键显示名；候选键一个都没注册上时是 nil。
     @discardableResult
-    static func install(on center: HotKeyCenter, controller: StripController) -> String? {
+    static func install(on center: HotKeyCenter, controller: StripController) -> (width: String?, pairWidth: String?) {
         let c = controller
         let co = ctrlOpt
         let cos = ctrlOpt | shiftKey
@@ -113,15 +120,26 @@ enum DefaultKeymap {
         center.register(keyCode: kVK_ANSI_C, modifiers: co) { [weak c] in c?.perform(.toggleAlwaysCentered) }
         center.register(keyCode: kVK_ANSI_T, modifiers: co) { [weak c] in c?.perform(.toggleFloat) }
         center.register(keyCode: kVK_ANSI_Q, modifiers: co) { [weak c] in c?.togglePause() }
+        // ⌃⌥M 切混合模式（双窗 + 居中浮层），再按一次回到平铺。
+        center.register(keyCode: kVK_ANSI_M, modifiers: co) { [weak c] in c?.perform(.toggleMixed) }
 
         // 居中宽度：⌃⌥W 循环当前 App 的窄/中/宽，被占用时退到备用键。
+        var widthLabel: String?
         for candidate in centeredWidthCandidates {
             let bound = center.register(keyCode: candidate.keyCode, modifiers: co) { [weak c] in
                 c?.perform(.cycleCenteredWidth)
             }
-            if bound { return candidate.label }
+            if bound { widthLabel = candidate.label; break }
         }
-        return nil
+        // 双窗宽度：⌃⌥V 循环当前一侧的窄/中/宽，被占用时退到备用键。
+        var pairLabel: String?
+        for candidate in pairWidthCandidates {
+            let bound = center.register(keyCode: candidate.keyCode, modifiers: co) { [weak c] in
+                c?.perform(.cyclePairWidth)
+            }
+            if bound { pairLabel = candidate.label; break }
+        }
+        return (widthLabel, pairLabel)
     }
 }
 #endif

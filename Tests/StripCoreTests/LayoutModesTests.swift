@@ -14,7 +14,7 @@ struct LayoutModesTests {
 
     @Test func centeredModeStacksEveryWindowInTheMiddle() throws {
         var d = DisplayStrips(displays: [main], mode: .centered)
-        d.setPolicy(mode: .centered, apps: [], bundles: [:])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
 
@@ -31,7 +31,7 @@ struct LayoutModesTests {
 
     @Test func centeredModeKeepsWorkingAfterAWindowCloses() throws {
         var d = DisplayStrips(displays: [main], mode: .centered)
-        d.setPolicy(mode: .centered, apps: [], bundles: [:])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.remove(WindowID(2))
@@ -43,7 +43,7 @@ struct LayoutModesTests {
 
     @Test func centeredModeFocusStepsCycleStackedWindows() {
         var d = DisplayStrips(displays: [main], mode: .centered)
-        d.setPolicy(mode: .centered, apps: [], bundles: [:])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.insert(WindowID(3), on: "main", focus: true)
@@ -67,7 +67,7 @@ struct LayoutModesTests {
 
     @Test func eachScreenCentersItsOwnWindows() throws {
         var d = DisplayStrips(displays: [main, side], mode: .centered)
-        d.setPolicy(mode: .centered, apps: [], bundles: [:])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "side", focus: true)
         let one = try #require(d.layout().first { $0.window == WindowID(1) })
@@ -82,7 +82,7 @@ struct LayoutModesTests {
 
     @Test func tilingModeCentersOneWindowAndTilesTwo() throws {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
 
         let single = try #require(d.layout().first)
@@ -108,7 +108,7 @@ struct LayoutModesTests {
     /// 三个窗口时两列放不下：视口跟着焦点滚，焦点窗口完整可见，最前面的窗口停靠在左边缘。
     @Test func tilingModeScrollsTheViewportToTheFocusedWindow() throws {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.insert(WindowID(3), on: "main", focus: true)
@@ -127,7 +127,7 @@ struct LayoutModesTests {
 
     @Test func closingBackToOneWindowReturnsToCenter() throws {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.remove(WindowID(2))
@@ -140,34 +140,34 @@ struct LayoutModesTests {
 
     @Test func switchingModeRearrangesExistingWindows() throws {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.insert(WindowID(3), on: "main", focus: true)
         #expect(d.strips["main"]?.columns.map(\.window) == [WindowID(1), WindowID(2), WindowID(3)])
 
         // 切到居中：全部浮到屏幕正中，条带清空。
-        d.setPolicy(mode: .centered, apps: [], bundles: [:])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:])
         #expect(d.strips["main"]?.isEmpty == true)
         #expect(d.centered.count == 3)
         let frames = d.layout().map(\.frame)
         #expect(frames.allSatisfy { $0 == frames[0] }, "三个窗口完全重叠")
 
         // 切回平铺：顺序和数量都不变。
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         #expect(d.strips["main"]?.columns.map(\.window) == [WindowID(1), WindowID(2), WindowID(3)])
         #expect(d.centered.isEmpty)
     }
 
     @Test func modeSwitchKeepsTheFocusedWindow() throws {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.focus(WindowID(1))
-        d.setPolicy(mode: .centered, apps: [], bundles: [:])
+        d.setPolicy(mode: .centered, rules: [:], bundles: [:])
         #expect(d.focusedCentered == WindowID(1))
-        d.setPolicy(mode: .tiling, apps: [], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: [:], bundles: [:])
         #expect(d.focusedCentered == nil)
         #expect(d.activeStrip?.focusedWindow == WindowID(1))
     }
@@ -176,7 +176,7 @@ struct LayoutModesTests {
 
     @Test func markedAppWindowsNeverEnterTheStrip() throws {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: ["app.safari"], bundles: [WindowID(1): "app.safari"])
+        d.setPolicy(mode: .tiling, rules: ["app.safari": .centered], bundles: [WindowID(1): "app.safari"])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
 
@@ -190,18 +190,18 @@ struct LayoutModesTests {
     @Test func markingAnAppKeepsItsPlaceInTheStrip() throws {
         let bundles = [WindowID(1): "app.safari", WindowID(2): "app.notes"]
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: [], bundles: bundles)
+        d.setPolicy(mode: .tiling, rules: [:], bundles: bundles)
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         #expect(d.strips["main"]?.columns.map(\.window) == [WindowID(1), WindowID(2)])
 
         // 标记 Safari：它的窗口浮到中间，其它窗口照旧平铺。
-        d.setPolicy(mode: .tiling, apps: ["app.safari"], bundles: bundles)
+        d.setPolicy(mode: .tiling, rules: ["app.safari": .centered], bundles: bundles)
         #expect(d.isCentered(WindowID(1)))
         #expect(d.strips["main"]?.columns.map(\.window) == [WindowID(2)])
 
         // 取消标记：放回原来的位置。
-        d.setPolicy(mode: .tiling, apps: [], bundles: bundles)
+        d.setPolicy(mode: .tiling, rules: [:], bundles: bundles)
         #expect(!d.isCentered(WindowID(1)))
         #expect(d.strips["main"]?.columns.map(\.window) == [WindowID(1), WindowID(2)])
     }
@@ -209,7 +209,7 @@ struct LayoutModesTests {
     @Test func markingAnAppCentersAllOfItsWindows() throws {
         let bundles = [WindowID(1): "app.safari", WindowID(2): "app.safari", WindowID(3): "app.notes"]
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: ["app.safari"], bundles: bundles)
+        d.setPolicy(mode: .tiling, rules: ["app.safari": .centered], bundles: bundles)
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.insert(WindowID(3), on: "main", focus: true)
@@ -220,7 +220,7 @@ struct LayoutModesTests {
 
     @Test func alwaysCenteredListIsIndependentOfTheGlobalMode() throws {
         var d = DisplayStrips(displays: [main], mode: .centered)
-        d.setPolicy(mode: .centered, apps: ["app.safari"], bundles: [:])
+        d.setPolicy(mode: .centered, rules: ["app.safari": .centered], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         #expect(d.isCentered(WindowID(1)))
         #expect(d.alwaysCenteredApps == Set(["app.safari"]))
@@ -230,7 +230,7 @@ struct LayoutModesTests {
     /// 窗口归属晚于开窗才知道时，知道 App 后立刻按名单重新摆放。
     @Test func learningTheBundleLaterStillAppliesTheRule() throws {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: ["app.safari"], bundles: [:])
+        d.setPolicy(mode: .tiling, rules: ["app.safari": .centered], bundles: [:])
         d.insert(WindowID(1), on: "main", focus: true)
         #expect(!d.isCentered(WindowID(1)), "还不知道窗口属于哪个 App，先留在条带")
         d.updateBundles([WindowID(1): "app.safari"])
@@ -243,7 +243,7 @@ struct LayoutModesTests {
     @Test func stripFocusStepsGiveUpTheCenteredFocus() throws {
         let bundles = [WindowID(1): "app.safari", WindowID(2): "app.notes", WindowID(3): "app.notes"]
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: ["app.safari"], bundles: bundles)
+        d.setPolicy(mode: .tiling, rules: ["app.safari": .centered], bundles: bundles)
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.insert(WindowID(3), on: "main", focus: true)
@@ -257,7 +257,7 @@ struct LayoutModesTests {
 
     @Test func focusedCenteredWindowIsReportedAsFocused() throws {
         var d = DisplayStrips(displays: [main], mode: .tiling)
-        d.setPolicy(mode: .tiling, apps: ["app.safari"], bundles: [WindowID(1): "app.safari"])
+        d.setPolicy(mode: .tiling, rules: ["app.safari": .centered], bundles: [WindowID(1): "app.safari"])
         d.insert(WindowID(1), on: "main", focus: true)
         d.insert(WindowID(2), on: "main", focus: true)
         d.focus(WindowID(1))
