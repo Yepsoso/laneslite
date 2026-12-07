@@ -2,6 +2,8 @@
 
 - 2026-12-07：[v0.0.2](https://github.com/Yepsoso/laneslite/releases/tag/v0.0.2) 发布准备：把 M1 开发线合并进 main，版本号 0.0.2，补 CHANGELOG，发布页附 Apple 芯片安装包。
 
+- 2026-12-07：清理用完的分支。远端删掉 `claude/mixed-mode-pair` 和已合并的 `Yepsoso-patch-1`，本地删掉开发线、发布分支和两条旧线，只留 `main`。M1 的原始提交历史用本地标签 `archive/m1-line`、`archive/m1-checkpoint` 留着，随时能翻。
+
 ## 2026-12-07 发布 v0.0.2
 
 - 背景：公开仓库的 main 停在 v0.0.1，本地开发线（`claude/mixed-mode-pair`）与 main 历史独立，从 M0 骨架一路做到混合模式拖动吸附。发布前把这条线整体并进 main。
